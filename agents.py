@@ -69,7 +69,7 @@ def supervisor_agent(state):
     print(f"🔢 Supervisor iteration: {n_iter}")
     
     # Force end if iteration limit reached
-    if n_iter >= 3:
+    if n_iter >= 5:
         print("⚠️ Maximum supervisor iterations reached — escalating to human agent")
         updated_history = (
             state.get("conversation_history", "")
@@ -469,27 +469,60 @@ def final_answer_agent(state):
     user_query = state["user_input"]
     conversation_history = state.get("conversation_history", "")
     
-    # Extract the most recent specialist response
-    recent_responses = []
-    for msg in reversed(state.get("messages", [])):
-        if isinstance(msg, tuple) and len(msg) == 2:
-            role, content = msg
-            if role == "assistant" and content and "clarification" not in content.lower():
-                recent_responses.append(content)
-                if len(recent_responses) >= 2:  # Get last 2 non-clarification responses
-                    break
+    # Extract the most recent specialist response from conversation history
+    # Look for patterns like "Billing Agent:", "Policy Agent:", "Claims Agent:", etc.
+    specialist_response = "No response available"
     
-    specialist_response = recent_responses[0] if recent_responses else "No response available"
+    # Try to extract from conversation history first (most reliable)
+    # Split by lines and find the last agent response
+    lines = conversation_history.split('\n')
+    agent_names = ["Billing Agent:", "Policy Agent:", "Claims Agent:", "General Help Agent:", "Human Escalation Agent:"]
     
+    # Find the last line that starts with an agent name
+    for i in range(len(lines) - 1, -1, -1):
+        line = lines[i]
+        for agent_name in agent_names:
+            if line.startswith(agent_name):
+                # Get everything after the agent name on this line and subsequent lines until next agent/assistant/user
+                response_parts = [line[len(agent_name):].strip()]
+                # Continue collecting lines until we hit another agent, assistant, or user
+                for j in range(i + 1, len(lines)):
+                    next_line = lines[j]
+                    if any(next_line.startswith(name) for name in agent_names + ["Assistant:", "User:"]):
+                        break
+                    response_parts.append(next_line)
+                specialist_response = ' '.join(response_parts).strip()
+                break
+        if specialist_response != "No response available":
+            break
+    
+    # Fallback: try to get from messages if conversation history extraction failed
+    if specialist_response == "No response available":
+        recent_responses = []
+        for msg in reversed(state.get("messages", [])):
+            if isinstance(msg, tuple) and len(msg) == 2:
+                role, content = msg
+                if role == "assistant" and content and "clarification" not in content.lower():
+                    recent_responses.append(content)
+                    if len(recent_responses) >= 1:
+                        break
+        
+        if recent_responses:
+            specialist_response = recent_responses[0]
+    
+    # Include full conversation history for context
     prompt = FINAL_ANSWER_PROMPT.format(
         specialist_response=specialist_response,
         user_query=user_query,
     )
     
+    # Add conversation history to the system message for better context
+    full_prompt = prompt + f"\n\nFull Conversation History for context:\n{conversation_history}"
+    
     print("🤖 Generating final summary...")
     response = client.chat.completions.create(
         model="gpt-4o-mini",
-        messages=[{"role": "system", "content": prompt}]
+        messages=[{"role": "system", "content": full_prompt}]
     )
     
     final_answer = response.choices[0].message.content
